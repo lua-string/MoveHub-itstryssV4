@@ -1,0 +1,836 @@
+-- MoveHub PART 1 (Moves) - by itstryss
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local Poses = require(script.Parent:WaitForChild("MoveHubPoses"))
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+local baseFov = camera.FieldOfView
+local rgb = Color3.fromRGB
+local rad, sin, cos, max = math.rad, math.sin, math.cos, math.max
+
+local SPEED = {Sprint=30, Crouch=9, Crawl=6, Dance=8}
+local TIME = {Slide=0.95, Dash=0.35, Roll=0.75, Flip=0.8, BackDash=0.35, Spin=0.7, SuperJump=0.9, Slam=0.9}
+local CD = {Slide=1.3, Dash=1.5, Roll=1.5, Flip=1.1, BackDash=1.5, Spin=1.5, SuperJump=3, Slam=3}
+local POWER = {Dash=90, Roll=36, BackDash=70, Slide=66}
+local COLOR = {Sprint=rgb(60,255,130), Slide=rgb(60,220,255), Dash=rgb(255,100,100),
+	Roll=rgb(255,110,220), Flip=rgb(255,220,40), BackDash=rgb(120,140,255),
+	Spin=rgb(80,255,230), SuperJump=rgb(255,150,60), Slam=rgb(255,60,60)}
+local KEYS = {Sprint=Enum.KeyCode.LeftShift, Crouch=Enum.KeyCode.Z, Crawl=Enum.KeyCode.C,
+	Slide=Enum.KeyCode.V, Dash=Enum.KeyCode.Q, Roll=Enum.KeyCode.R, Flip=Enum.KeyCode.F,
+	BackDash=Enum.KeyCode.B, Spin=Enum.KeyCode.T, SuperJump=Enum.KeyCode.G,
+	Slam=Enum.KeyCode.X, Dance=Enum.KeyCode.H}
+
+local hum, root, trail, dust
+local joints, ready = {}, {}
+local normalSpeed = 16
+local stance, action, start, dir = nil, nil, 0, Vector3.zero
+local began, slammed, flipUsed, r6Choice = 0, false, false, false
+
+local moveSound = Instance.new("Sound")
+moveSound.SoundId = "rbxasset://sounds/action_jump.mp3"
+moveSound.PlaybackSpeed = 1.2
+moveSound.Parent = SoundService
+
+local oldGui = playerGui:FindFirstChild("MoveHubR6")
+if oldGui then oldGui:Destroy() end
+local r6Gui = Instance.new("ScreenGui")
+r6Gui.Name, r6Gui.DisplayOrder, r6Gui.ResetOnSpawn = "MoveHubR6", 12, false
+r6Gui.Parent = playerGui
+local r6Button = Instance.new("TextButton")
+r6Button.AnchorPoint = Vector2.new(0.5,0.5)
+r6Button.Size, r6Button.Position = UDim2.fromOffset(50,38), UDim2.new(1,-78,0,28)
+r6Button.BackgroundColor3 = rgb(130,70,255)
+r6Button.Font, r6Button.TextSize, r6Button.Text = Enum.Font.FredokaOne, 18, "R15"
+r6Button.TextColor3, r6Button.TextStrokeTransparency = Color3.new(1,1,1), 0
+Instance.new("UICorner", r6Button).CornerRadius = UDim.new(0,14)
+local r6Stroke = Instance.new("UIStroke", r6Button)
+r6Stroke.Thickness, r6Stroke.Color = 3, rgb(255,220,60)
+r6Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+r6Button.Parent = r6Gui
+r6Button.Activated:Connect(function()
+	if hum and hum.RigType == Enum.HumanoidRigType.R6 then return end
+	r6Choice = not r6Choice
+	r6Button.BackgroundColor3 = r6Choice and rgb(0,190,100) or rgb(130,70,255)
+	SoundService:PlayLocalSound(moveSound)
+end)
+
+local function on(name) return player:GetAttribute("MH_on_" .. name) == true end
+local function anim(name) return player:GetAttribute("MH_anim_" .. name) == true end
+local function setStance(s)
+	stance = s
+	player:SetAttribute("MH_stance", s or "")
+end
+local function launch(power)
+	hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	task.defer(function()
+		local v = root.AssemblyLinearVelocity
+		root.AssemblyLinearVelocity = Vector3.new(v.X, power, v.Z)
+	end)
+end
+
+local function doMove(name)
+	if player:GetAttribute("MH_editing") or not on(name) then return end
+	if not hum or not root or hum.Health <= 0 then return end
+	if SPEED[name] then
+		setStance(stance ~= name and name or nil)
+		return
+	end
+	if action or os.clock() < (ready[name] or 0) then return end
+	local inAir = hum.FloorMaterial == Enum.Material.Air
+	if (name == "Slide" or name == "Roll" or name == "BackDash" or name == "SuperJump") and inAir then return end
+	if name == "Flip" then
+		if inAir and flipUsed then return end
+		flipUsed = true
+		launch(62)
+	elseif name == "SuperJump" then
+		launch(95)
+	elseif name == "Slam" and not inAir then
+		launch(60)
+	end
+	setStance(nil)
+	local look = root.CFrame.LookVector
+	local flat = Vector3.new(look.X,0,look.Z).Unit
+	dir = hum.MoveDirection.Magnitude > 0.1 and hum.MoveDirection.Unit or flat
+	if name == "BackDash" then dir = -flat end
+	action, start, began, slammed = name, os.clock(), os.clock(), false
+	ready[name] = start + CD[name]
+	player:SetAttribute("MH_cd_" .. name, ready[name])
+	SoundService:PlayLocalSound(moveSound)
+	if dust then
+		dust.Color = ColorSequence.new(COLOR[name])
+		dust:Emit(35)
+	end
+end
+
+player:GetAttributeChangedSignal("MH_press"):Connect(function()
+	local value = player:GetAttribute("MH_press")
+	if value then doMove(string.match(value, "^%a+")) end
+end)
+UIS.InputBegan:Connect(function(i)
+	if UIS:GetFocusedTextBox() then return end
+	for name, key in pairs(KEYS) do
+		if i.KeyCode == key then doMove(name) end
+	end
+end)
+
+local function setup(c)
+	hum = c:WaitForChild("Humanoid")
+	root = c:WaitForChild("HumanoidRootPart")
+	normalSpeed = hum.WalkSpeed
+	action = nil
+	setStance(nil)
+	table.clear(joints)
+	local function add(d)
+		if d:IsA("Motor6D") or d.ClassName == "AnimationConstraint" then joints[d.Name] = d end
+	end
+	for _, d in ipairs(c:GetDescendants()) do add(d) end
+	c.DescendantAdded:Connect(add)
+	local a0 = Instance.new("Attachment", root)
+	a0.Position = Vector3.new(0,1,0.6)
+	local a1 = Instance.new("Attachment", root)
+	a1.Position = Vector3.new(0,-1.5,0.6)
+	trail = Instance.new("Trail")
+	trail.Attachment0, trail.Attachment1 = a0, a1
+	trail.Lifetime, trail.LightEmission, trail.Enabled = 0.35, 1, false
+	trail.Transparency = NumberSequence.new(0.2, 1)
+	trail.Parent = root
+	local feet = Instance.new("Attachment", root)
+	feet.Position = Vector3.new(0,-2.5,0)
+	dust = Instance.new("ParticleEmitter")
+	dust.Rate, dust.LightEmission = 0, 1
+	dust.Lifetime = NumberRange.new(0.3,0.7)
+	dust.Speed = NumberRange.new(6,15)
+	dust.SpreadAngle = Vector2.new(180,180)
+	dust.Size = NumberSequence.new(0.8,0)
+	dust.Parent = feet
+end
+player.CharacterAdded:Connect(setup)
+if player.Character then task.spawn(setup, player.Character) end
+
+local pose = {lean=0, drop=0, head=0, twist=0, tilt=0, armR=0, armL=0, outR=0, outL=0,
+	elbR=0, elbL=0, legR=0, legL=0, kneeR=0, kneeL=0}
+local weight, cycle, landUntil, wasAir = 0, 0, 0, false
+
+local function setJoint(name, cf)
+	local j = joints[name]
+	if j then j.Transform = j.Transform:Lerp(cf, weight) end
+end
+local function ground(t, knees)
+	local best = 0
+	for _, s in ipairs({"R","L"}) do
+		local thigh = rad((t["leg"..s] or 0) - (t.lean or 0))
+		local knee = knees and rad(t["knee"..s] or 0) or 0
+		best = max(best, cos(thigh) + cos(thigh - knee))
+	end
+	return max(2 - best, 0)
+end
+
+RunService.PreSimulation:Connect(function(dt)
+	local hub = playerGui:FindFirstChild("MoveHub")
+	r6Gui.Enabled = not hub or hub.Enabled
+	if not hum or not root or hum.Health <= 0 then return end
+	if player:GetAttribute("MH_editing") then
+		action = nil
+		if stance then setStance(nil) end
+	end
+	if stance and not on(stance) then setStance(nil) end
+	local now = os.clock()
+	local air = hum.FloorMaterial == Enum.Material.Air
+	if action == "Slam" then
+		local q = (now - start) / TIME.Slam
+		if not slammed and q > 0.4 and not air then
+			slammed, start = true, now - 0.7 * TIME.Slam
+			if dust then dust:Emit(80) end
+		elseif not slammed and q > 0.68 and now - began < 4 then
+			start = now - 0.68 * TIME.Slam
+		end
+	end
+	if action and (now - start >= TIME[action] or not on(action)) then action = nil end
+
+	local r15 = hum.RigType == Enum.HumanoidRigType.R15
+	local r6 = not r15 or r6Choice
+	local label = r6 and "R6" or "R15"
+	if r6Button.Text ~= label then r6Button.Text = label end
+
+	local vel = root.AssemblyLinearVelocity
+	local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+	local moving = speed > 1
+	if not air and not action then flipUsed = false end
+	if wasAir and not air then
+		landUntil = now + 0.18
+		if anim("Jump") and dust then dust:Emit(12) end
+	end
+	wasAir = air
+
+	local state = hum:GetState()
+	local busy = hum.Sit or state == Enum.HumanoidStateType.Climbing or state == Enum.HumanoidStateType.Swimming
+	local moves = anim("Moves")
+	local p = action and math.clamp((now - start) / TIME[action], 0, 1) or 0
+	local t, auto, bob, spin, yaw = nil, false, 0, 0, 0
+
+	if busy then
+		t = nil
+	elseif action then
+		if moves or action == "Spin" then t, auto, spin, yaw = Poses.get(action, p, r6) end
+	elseif air then
+		if anim("Jump") then
+			if vel.Y > 0 then
+				t = {lean=8, head=18, twist=10, armR=165, armL=50, outR=12, outL=40, elbR=10, elbL=70,
+					legR=75, legL=-12, kneeR=100, kneeL=20}
+				if r6 then t.legR, t.legL = 50, -25 end
+			else
+				local f = sin(now * 10) * 8
+				t = {lean=-6, head=-14, armR=45+f, armL=45-f, outR=80, outL=80, elbR=25, elbL=25,
+					legR=30, legL=5, kneeR=45, kneeL=20}
+				if r6 then t.legR, t.legL = 25, -15 end
+			end
+		end
+	elseif stance == "Dance" and not moving then
+		t, auto = Poses.dance(r6, now), true
+	elseif stance == "Crawl" and moves then
+		cycle += dt * (moving and speed * 1.3 or 1.8)
+		local s, c, k = sin(cycle), cos(cycle), moving and 1 or 0.08
+		if r6 then
+			t = {lean=82+c*k*3, drop=2.05, head=70, twist=s*k*14, tilt=c*k*8,
+				armR=160+s*k*35, armL=160-s*k*35, outR=25, outL=25, legR=-s*k*22, legL=s*k*22}
+		else
+			t = {lean=82+c*k*3, drop=1.6, head=72, twist=s*k*12, tilt=c*k*6,
+				armR=150+s*k*35, armL=150-s*k*35, outR=22, outL=22,
+				elbR=25+max(c*k,0)*45, elbL=25+max(-c*k,0)*45,
+				legR=10-s*k*28, legL=10+s*k*28, kneeR=25+max(s*k,0)*55, kneeL=25+max(-s*k,0)*55}
+		end
+	elseif stance == "Crouch" and moves then
+		cycle += dt * (moving and speed * 0.9 or 2.2)
+		local s, c = sin(cycle), cos(cycle)
+		local step = moving and s*28 or 0
+		auto = true
+		if r6 then
+			local lean = 22 + s*2
+			t = {lean=lean, head=20, twist=step*0.3, tilt=moving and c*3 or 0,
+				armR=45-step, armL=45+step, outR=18, outL=18,
+				legR=lean+48+step*0.5, legL=lean-48-step*0.5}
+		else
+			t = {lean=26+s*2, head=24, twist=step*0.35, tilt=moving and c*3 or 0,
+				armR=40-step, armL=40+step, outR=14, outL=14, elbR=80, elbL=80,
+				legR=70+step, legL=70-step,
+				kneeR=106+(moving and max(c,0)*18 or 0), kneeL=106+(moving and max(-c,0)*18 or 0)}
+		end
+	elseif moving and speed > 20 and (anim("Run") or (stance == "Sprint" and moves)) then
+		cycle += dt * speed * 0.48
+		local s, c = sin(cycle), cos(cycle)
+		auto, bob = true, math.abs(c) * 0.28
+		if r6 then
+			t = {lean=22, head=17, twist=s*14, tilt=c*4, armR=-s*105, armL=s*105, outR=8, outL=8,
+				legR=15+s*65, legL=15-s*65}
+		else
+			t = {lean=22, head=17, twist=s*15, tilt=c*3, armR=-s*80, armL=s*80, outR=8, outL=8,
+				elbR=95-s*15, elbL=95+s*15, legR=15+s*60, legL=15-s*60,
+				kneeR=20+max(c,0)*105, kneeL=20+max(-c,0)*105}
+		end
+	elseif moving and speed <= 20 and not stance and anim("Walk") then
+		cycle += dt * speed * 0.6
+		local s, c = sin(cycle), cos(cycle)
+		auto, bob = true, math.abs(c) * 0.08
+		t = {lean=4, twist=s*9, tilt=c*2, armR=-s*38, armL=s*38, outR=7, outL=7,
+			elbR=22-s*10, elbL=22+s*10, legR=s*33, legL=-s*33,
+			kneeR=5+max(c,0)*55, kneeL=5+max(-c,0)*55}
+		if r6 then t.armR, t.armL, t.legR, t.legL = -s*50, s*50, s*42, -s*42 end
+	elseif not moving and not stance and anim("Idle") then
+		cycle += dt * 2
+		local s = sin(cycle)
+		auto = true
+		t = {lean=1+s*2.5, head=-s*2, twist=sin(cycle*0.4)*5, tilt=sin(cycle*0.5)*2,
+			outR=9+s*4, outL=9+s*4, armR=s*4, armL=s*4, elbR=16+s*5, elbL=16+s*5}
+	end
+
+	if t and anim("Jump") and not air and not action and now < landUntil then
+		auto, bob = true, 0
+		t = {lean=24, head=12, armR=20, armL=20, outR=40, outL=40, elbR=45, elbL=45,
+			legR=62, legL=62, kneeR=92, kneeL=92}
+		if r6 then t.legR, t.legL = 64, -16 end
+	end
+	if t then
+		if r6 then t.elbR, t.elbL, t.kneeR, t.kneeL = 0, 0, 0, 0 end
+		if auto then t.drop = ground(t, not r6) - bob end
+		local a = 1 - math.exp(-dt * 20)
+		for k, v in pairs(pose) do pose[k] = v + ((t[k] or 0) - v) * a end
+	end
+	weight += ((t and 1 or 0) - weight) * (1 - math.exp(-dt * 14))
+
+	hum.WalkSpeed = SPEED[stance] or normalSpeed
+	if action == "Slam" then
+		if p >= 0.35 and not slammed then
+			root.AssemblyLinearVelocity = Vector3.new(0, -130, 0)
+		end
+	elseif POWER[action] then
+		local power = POWER[action]
+		if action == "Slide" then power = 18 + 48 * (1 - p) end
+		if action == "Dash" and p < 0.18 then power = 15 end
+		root.AssemblyLinearVelocity = Vector3.new(dir.X * power, vel.Y, dir.Z * power)
+	end
+	local fast = action ~= nil or (stance == "Sprint" and moving)
+	if trail then
+		trail.Enabled = fast
+		trail.Color = ColorSequence.new(COLOR[action or "Sprint"])
+	end
+	local fov = baseFov + (action == "Dash" and 30 or fast and 14 or 0)
+	camera.FieldOfView += (fov - camera.FieldOfView) * math.min(dt * 8, 1)
+	local camY = (stance == "Crawl" or action == "Slide") and -2 or stance == "Crouch" and -1 or 0
+	hum.CameraOffset = hum.CameraOffset:Lerp(Vector3.new(0,camY,0), math.min(dt * 8, 1))
+
+	if weight < 0.01 then return end
+	local q = pose
+	local lean = q.lean + spin
+	local drop = q.drop * (r15 and hum.HipHeight / 2 or 1)
+	if r15 then
+		setJoint("Root", CFrame.new(0,-drop,0) * CFrame.Angles(0,rad(yaw),0) * CFrame.Angles(rad(-lean),0,0) * CFrame.Angles(0,rad(q.twist),rad(q.tilt)))
+		setJoint("Waist", CFrame.Angles(0,rad(-q.twist),0))
+		setJoint("Neck", CFrame.Angles(rad(q.head),0,0))
+		setJoint("RightShoulder", CFrame.Angles(rad(q.armR),0,rad(q.outR)))
+		setJoint("LeftShoulder", CFrame.Angles(rad(q.armL),0,rad(-q.outL)))
+		setJoint("RightElbow", CFrame.Angles(rad(q.elbR),0,0))
+		setJoint("LeftElbow", CFrame.Angles(rad(q.elbL),0,0))
+		setJoint("RightHip", CFrame.Angles(rad(q.legR),0,0))
+		setJoint("LeftHip", CFrame.Angles(rad(q.legL),0,0))
+		setJoint("RightKnee", CFrame.Angles(rad(-q.kneeR),0,0))
+		setJoint("LeftKnee", CFrame.Angles(rad(-q.kneeL),0,0))
+		setJoint("RightAnkle", CFrame.identity)
+		setJoint("LeftAnkle", CFrame.identity)
+	else
+		setJoint("RootJoint", CFrame.new(0,0,-drop) * CFrame.Angles(0,0,rad(yaw)) * CFrame.Angles(rad(lean),0,0) * CFrame.Angles(0,rad(q.tilt),rad(q.twist)))
+		setJoint("Neck", CFrame.Angles(rad(-q.head),0,0))
+		setJoint("Right Shoulder", CFrame.Angles(rad(-q.outR),0,rad(q.armR)))
+		setJoint("Left Shoulder", CFrame.Angles(rad(-q.outL),0,rad(-q.armL)))
+		setJoint("Right Hip", CFrame.Angles(0,0,rad(q.legR)))
+		setJoint("Left Hip", CFrame.Angles(0,0,rad(-q.legL)))
+	end
+end)
+print("MoveHub PART 1 loaded")
+-- END OF PART 1
+
+-- MoveHub PART 2 (UI) - by itstryss
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
+local StarterGui = game:GetService("StarterGui")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false) end)
+
+local HUB = "MoveHub - by itstryss"
+local ORDER = {"Sprint","Crouch","Crawl","Slide","Dash","Roll","Flip",
+	"BackDash","Spin","SuperJump","Slam","Dance"}
+local ANIMS = {"Idle","Walk","Run","Jump","Moves"}
+local ICON = {Sprint="🏃", Crouch="🦆", Crawl="🐛", Slide="🛝", Dash="💨", Roll="🌀", Flip="🤸",
+	BackDash="↩️", Spin="🌪️", SuperJump="🚀", Slam="💥", Dance="💃",
+	Idle="😌", Walk="🚶", Run="⚡", Jump="🦘", Moves="✨"}
+local rgb = Color3.fromRGB
+local COLOR = {Sprint={rgb(60,255,130),rgb(0,150,200)}, Crouch={rgb(255,200,50),rgb(255,90,30)},
+	Crawl={rgb(200,120,255),rgb(90,60,220)}, Slide={rgb(60,220,255),rgb(40,90,255)},
+	Dash={rgb(255,120,90),rgb(220,20,100)}, Roll={rgb(255,130,220),rgb(160,40,220)},
+	Flip={rgb(255,230,60),rgb(255,140,0)}, BackDash={rgb(140,160,255),rgb(70,50,200)},
+	Spin={rgb(90,255,230),rgb(0,140,170)}, SuperJump={rgb(255,180,70),rgb(240,70,40)},
+	Slam={rgb(255,90,90),rgb(130,10,50)}, Dance={rgb(255,120,255),rgb(80,200,255)}}
+local ON = {rgb(90,255,120), rgb(0,170,90)}
+local OFF = {rgb(255,100,120), rgb(190,30,80)}
+local PURPLE = {rgb(130,70,255), rgb(30,150,255)}
+local GOLD = {rgb(255,210,40), rgb(255,80,140)}
+local enabled, buttons, rainbows = {}, {}, {}
+local editing, selected, presses = false, nil, 0
+player:SetAttribute("MH_editing", false)
+
+local function sound(id, pitch)
+	local s = Instance.new("Sound")
+	s.SoundId, s.PlaybackSpeed = "rbxasset://sounds/" .. id, pitch
+	s.Parent = SoundService
+	return s
+end
+local click = sound("clickfast.wav", 1)
+local pingOn = sound("electronicpingshort.wav", 1.4)
+local pingOff = sound("electronicpingshort.wav", 0.8)
+
+local function newGui(name, order)
+	local old = playerGui:FindFirstChild(name)
+	if old then old:Destroy() end
+	local g = Instance.new("ScreenGui")
+	g.Name, g.DisplayOrder, g.ResetOnSpawn = name, order, false
+	g.Parent = playerGui
+	return g
+end
+local fx = newGui("MoveHubFx", 20)
+
+local function tween(o, t, props, style)
+	TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Back), props):Play()
+end
+local function setColor(o, c)
+	o.UIGradient.Color = ColorSequence.new(c[1], c[2])
+end
+local function addRainbow(stroke)
+	stroke.Color = Color3.new(1,1,1)
+	local g = Instance.new("UIGradient", stroke)
+	local points = {}
+	for i = 0, 6 do
+		table.insert(points, ColorSequenceKeypoint.new(i/6, Color3.fromHSV((i/6) % 1, 0.8, 1)))
+	end
+	g.Color = ColorSequence.new(points)
+	table.insert(rainbows, g)
+end
+local function style(o, colors, rainbow)
+	o.BackgroundColor3 = Color3.new(1,1,1)
+	Instance.new("UICorner", o).CornerRadius = UDim.new(0,16)
+	Instance.new("UIGradient", o).Rotation = 60
+	setColor(o, colors)
+	local s = Instance.new("UIStroke", o)
+	s.Thickness, s.Color = 3, rgb(25,20,50)
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	if rainbow then addRainbow(s) end
+end
+local function frame(parent, size, pos, colors, rainbow)
+	local f = Instance.new("Frame")
+	f.AnchorPoint = Vector2.new(0.5,0.5)
+	f.Size, f.Position = size, pos
+	style(f, colors, rainbow)
+	f.Parent = parent
+	return f
+end
+local function label(parent, text, size, pos)
+	local l = Instance.new("TextLabel")
+	l.AnchorPoint = Vector2.new(0.5,0.5)
+	l.Size, l.Position, l.BackgroundTransparency = size, pos, 1
+	l.Text, l.Font, l.TextScaled = text, Enum.Font.FredokaOne, true
+	l.TextColor3, l.TextStrokeTransparency = Color3.new(1,1,1), 0
+	l.Parent = parent
+	return l
+end
+local function burst(obj)
+	local c = obj.AbsolutePosition + obj.AbsoluteSize / 2
+	for i = 1, 8 do
+		local a = i / 8 * math.pi * 2
+		local star = label(fx, i % 2 == 0 and "⭐" or "✨", UDim2.fromOffset(20,20), UDim2.fromOffset(c.X, c.Y))
+		tween(star, 0.5, {Position=UDim2.fromOffset(c.X + math.cos(a)*55, c.Y + math.sin(a)*55),
+			Rotation=180, TextTransparency=1, TextStrokeTransparency=1}, Enum.EasingStyle.Quad)
+		task.delay(0.5, function() star:Destroy() end)
+	end
+end
+local current
+local function toast(text)
+	if current then current:Destroy() end
+	local l = label(fx, text, UDim2.fromOffset(0,0), UDim2.fromScale(0.5,0.18))
+	current = l
+	tween(l, 0.3, {Size=UDim2.fromOffset(260,34)})
+	task.delay(1.2, function() l:Destroy() end)
+end
+local function button(parent, text, size, pos, colors, rainbow)
+	local b = Instance.new("TextButton")
+	b.AnchorPoint = Vector2.new(0.5,0.5)
+	b.Size, b.Position, b.Text, b.AutoButtonColor = size, pos, "", false
+	style(b, colors, rainbow)
+	label(b, text, UDim2.fromScale(0.88,0.75), UDim2.fromScale(0.5,0.5)).Name = "Caption"
+	b.Parent = parent
+	local sc = Instance.new("UIScale", b)
+	b.MouseEnter:Connect(function() tween(sc, 0.15, {Scale=1.1}) end)
+	b.MouseLeave:Connect(function() tween(sc, 0.15, {Scale=1}) end)
+	b.Activated:Connect(function()
+		SoundService:PlayLocalSound(click)
+		sc.Scale = 0.72
+		tween(sc, 0.6, {Scale=1}, Enum.EasingStyle.Elastic)
+	end)
+	return b
+end
+local function draggable(b)
+	b.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if not editing then return end
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		selected = b
+		local first, p = input.Position, b.Position
+		local move, stop
+		move = UIS.InputChanged:Connect(function(i)
+			if i == input or (t == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement) then
+				local d = i.Position - first
+				b.Position = UDim2.new(p.X.Scale, p.X.Offset + d.X, p.Y.Scale, p.Y.Offset + d.Y)
+			end
+		end)
+		stop = UIS.InputEnded:Connect(function(i)
+			if i == input or i.UserInputType == t then
+				move:Disconnect()
+				stop:Disconnect()
+			end
+		end)
+	end)
+end
+
+local gui = newGui("MoveHub", 10)
+local main = button(gui, "⚡\nMoveHub", UDim2.fromOffset(66,66), UDim2.new(1,-45,0.38,0), GOLD, true)
+draggable(main)
+local hideGui = newGui("MoveHubHide", 11)
+local hide = button(hideGui, "👁", UDim2.fromOffset(38,38), UDim2.new(1,-28,0,28), PURPLE, true)
+draggable(hide)
+
+local panel = frame(gui, UDim2.fromOffset(240,310), UDim2.new(1,-205,0.5,0), PURPLE, true)
+panel.Visible = false
+local panelScale = Instance.new("UIScale", panel)
+label(panel, HUB, UDim2.fromOffset(220,24), UDim2.fromOffset(120,20))
+
+local profile = frame(panel, UDim2.fromOffset(108,140), UDim2.fromOffset(-64,72), PURPLE, true)
+local avatar = Instance.new("ImageLabel")
+avatar.AnchorPoint = Vector2.new(0.5,0)
+avatar.Size, avatar.Position = UDim2.fromOffset(76,76), UDim2.new(0.5,0,0,10)
+avatar.BackgroundColor3 = rgb(35,25,75)
+Instance.new("UICorner", avatar).CornerRadius = UDim.new(1,0)
+local ring = Instance.new("UIStroke", avatar)
+ring.Thickness = 4
+addRainbow(ring)
+avatar.Parent = profile
+label(profile, player.DisplayName, UDim2.fromOffset(96,20), UDim2.fromOffset(54,103))
+label(profile, "@" .. player.Name, UDim2.fromOffset(96,15), UDim2.fromOffset(54,124))
+task.spawn(function()
+	local ok, image = pcall(function()
+		return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+	end)
+	if ok then avatar.Image = image end
+end)
+
+local movesTab = button(panel, "🎮 MOVES", UDim2.fromOffset(105,30), UDim2.fromOffset(63,52), GOLD)
+local animsTab = button(panel, "🎬 ANIMS", UDim2.fromOffset(105,30), UDim2.fromOffset(177,52), OFF)
+local function makeList(count)
+	local s = Instance.new("ScrollingFrame")
+	s.Size, s.Position = UDim2.fromOffset(230,185), UDim2.fromOffset(5,74)
+	s.BackgroundTransparency, s.BorderSizePixel, s.ScrollBarThickness = 1, 0, 5
+	s.CanvasSize = UDim2.fromOffset(0, count*46 + 8)
+	s.Parent = panel
+	return s
+end
+local moveList, animList = makeList(#ORDER), makeList(#ANIMS)
+animList.Visible = false
+local function tab(isAnim)
+	moveList.Visible, animList.Visible = not isAnim, isAnim
+	setColor(movesTab, isAnim and OFF or GOLD)
+	setColor(animsTab, isAnim and GOLD or OFF)
+end
+movesTab.Activated:Connect(function() tab(false) end)
+animsTab.Activated:Connect(function() tab(true) end)
+
+local function row(list, i, name, callback)
+	local card = frame(list, UDim2.fromOffset(216,42), UDim2.fromOffset(112,(i-1)*46 + 24),
+		{rgb(70,45,160), rgb(40,70,170)})
+	label(card, ICON[name] .. " " .. name, UDim2.fromOffset(120,22), UDim2.fromOffset(68,21))
+	local t = button(card, "OFF", UDim2.fromOffset(66,30), UDim2.fromOffset(176,21), OFF)
+	local state = false
+	callback(false)
+	t.Activated:Connect(function()
+		state = not state
+		t.Caption.Text = state and "ON" or "OFF"
+		setColor(t, state and ON or OFF)
+		SoundService:PlayLocalSound(state and pingOn or pingOff)
+		if state then burst(t) end
+		toast(ICON[name] .. " " .. name .. (state and " ON!" or " OFF"))
+		callback(state)
+	end)
+end
+
+for i, name in ipairs(ORDER) do
+	local act = button(gui, ICON[name] .. "\n" .. name, UDim2.fromOffset(58,58),
+		UDim2.new(1, -112 - ((i-1) % 4)*64, 1, -45 - math.floor((i-1)/4)*64), COLOR[name])
+	act.UICorner.CornerRadius = UDim.new(1,0)
+	act.Visible = false
+	buttons[name] = act
+	draggable(act)
+	act.Activated:Connect(function()
+		if editing then return end
+		burst(act)
+		presses += 1
+		player:SetAttribute("MH_press", name .. "|" .. presses)
+	end)
+	row(moveList, i, name, function(state)
+		enabled[name] = state
+		act.Visible = state
+		player:SetAttribute("MH_on_" .. name, state)
+	end)
+end
+for i, name in ipairs(ANIMS) do
+	row(animList, i, name, function(state) player:SetAttribute("MH_anim_" .. name, state) end)
+end
+
+local open = false
+main.Activated:Connect(function()
+	if editing then return end
+	burst(main)
+	open = not open
+	if open then
+		panel.Visible = true
+		panelScale.Scale, panel.Rotation = 0, -8
+		tween(panelScale, 0.45, {Scale=1})
+		tween(panel, 0.6, {Rotation=0}, Enum.EasingStyle.Elastic)
+	else
+		tween(panelScale, 0.18, {Scale=0}, Enum.EasingStyle.Quad)
+		task.delay(0.18, function() if not open then panel.Visible = false end end)
+	end
+end)
+
+-- 0 = show all, 1 = hide menu only, 2 = hide everything
+local hideState = 0
+hide.Activated:Connect(function()
+	if editing then return end
+	hideState = (hideState + 1) % 3
+	open = false
+	panel.Visible = false
+	main.Visible = hideState == 0
+	gui.Enabled = hideState ~= 2
+	hide.Caption.Text = hideState == 0 and "👁" or hideState == 1 and "🎮" or "🙈"
+	burst(hide)
+	toast(hideState == 0 and "👁 Showing all" or hideState == 1 and "🎮 Move buttons only" or "🙈 All hidden")
+end)
+
+---------------- EDIT MODE + TRANSPARENCY ----------------
+local edit = button(panel, "✏️ EDIT BUTTONS", UDim2.fromOffset(210,36), UDim2.fromOffset(120,283), GOLD)
+local bar = frame(gui, UDim2.fromOffset(260,108), UDim2.new(0.5,0,0,70), PURPLE, true)
+bar.Visible = false
+local minus = button(bar, "Size -", UDim2.fromOffset(68,40), UDim2.fromOffset(44,30), OFF)
+local plus = button(bar, "Size +", UDim2.fromOffset(68,40), UDim2.fromOffset(120,30), PURPLE)
+local done = button(bar, "✔ DONE", UDim2.fromOffset(90,40), UDim2.fromOffset(205,30), ON)
+local solid = button(bar, "👻 Less", UDim2.fromOffset(110,40), UDim2.fromOffset(68,78), OFF)
+local clear = button(bar, "👻 More", UDim2.fromOffset(110,40), UDim2.fromOffset(190,78), PURPLE)
+
+local function resize(n)
+	if not selected then return end
+	local s = math.clamp(selected.Size.X.Offset + n, 30, 120)
+	selected.Size = UDim2.fromOffset(s,s)
+end
+minus.Activated:Connect(function() resize(-8) end)
+plus.Activated:Connect(function() resize(8) end)
+
+local function applyFade(b, amount)
+	local fade = math.clamp((b:GetAttribute("Fade") or 0) + amount, 0, 0.8)
+	b:SetAttribute("Fade", fade)
+	b.BackgroundTransparency = fade
+	b.UIStroke.Transparency = fade
+	b.Caption.TextTransparency = fade
+	b.Caption.TextStrokeTransparency = fade
+	return fade
+end
+-- changes the last button you touched, or all move buttons if none
+local function changeFade(amount)
+	local fade = 0
+	if selected then
+		fade = applyFade(selected, amount)
+	else
+		for _, b in pairs(buttons) do fade = applyFade(b, amount) end
+	end
+	toast("👻 Transparency " .. math.floor(fade * 100 + 0.5) .. "%")
+end
+solid.Activated:Connect(function() changeFade(-0.1) end)
+clear.Activated:Connect(function() changeFade(0.1) end)
+
+local function setEditing(value)
+	editing, selected = value, nil
+	player:SetAttribute("MH_editing", value)
+	open = false
+	panel.Visible = false
+	bar.Visible = value
+	for name, b in pairs(buttons) do b.Visible = value or enabled[name] == true end
+	toast(value and "✏️ Tap a button to edit it" or "🔒 Locked!")
+end
+edit.Activated:Connect(function() setEditing(true) end)
+done.Activated:Connect(function() setEditing(false) end)
+
+RunService.RenderStepped:Connect(function()
+	local t = os.clock()
+	for _, g in ipairs(rainbows) do g.Rotation = (t * 90) % 360 end
+	main.Caption.Rotation = math.sin(t * 3) * 7
+	local r6Gui = playerGui:FindFirstChild("MoveHubR6")
+	local r6Button = r6Gui and r6Gui:FindFirstChildOfClass("TextButton")
+	if r6Button then r6Button.Visible = hideState == 0 end
+	for name, b in pairs(buttons) do
+		local left = (player:GetAttribute("MH_cd_" .. name) or 0) - t
+		b.Caption.Text = left > 0 and string.format("%.1f", left) or ICON[name] .. "\n" .. name
+		b.BackgroundTransparency = math.max(b:GetAttribute("Fade") or 0, left > 0 and 0.5 or 0)
+		setColor(b, player:GetAttribute("MH_stance") == name and ON or COLOR[name])
+	end
+end)
+toast("⚡ Welcome, " .. player.DisplayName .. "!")
+print("MoveHub PART 2 loaded")
+-- END OF PART 2
+
+-- MoveHub PART 3 (Poses) - ModuleScript named MoveHubPoses
+local M = {}
+local sin, max = math.sin, math.max
+
+local function smooth(x)
+	x = math.clamp(x, 0, 1)
+	return x * x * (3 - 2 * x)
+end
+
+local function newMoves(name, p, r6)
+	if name == "BackDash" then
+		local t = {lean=-35, head=-15, armR=70, armL=70, outR=30, outL=30, elbR=35, elbL=35,
+			legR=35, legL=-5, kneeR=20, kneeL=75}
+		if r6 then t.legR, t.legL = 15, -55 end
+		return t, true, 0, 0
+	elseif name == "Spin" then
+		local t = {lean=6, head=5, armR=20, armL=20, outR=95, outL=95, elbR=10, elbL=10,
+			legR=10, legL=-10, kneeR=25, kneeL=25}
+		return t, true, 0, 720 * smooth(p)
+	elseif name == "SuperJump" then
+		if p < 0.4 then
+			return {lean=-5, head=30, armR=175, armL=175, outR=10, outL=10,
+				legR=-5, legL=-5, kneeR=10, kneeL=10}, false, 0, 0
+		end
+		local t = {lean=5, head=5, armR=40, armL=40, outR=95, outL=95, elbR=20, elbL=20,
+			legR=60, legL=15, kneeR=85, kneeL=40}
+		if r6 then t.legR, t.legL = 40, -25 end
+		return t, false, 0, 0
+	end
+	-- Slam
+	if p < 0.35 then
+		return {lean=-18, head=20, armR=165, armL=165, outR=20, outL=20, elbR=50, elbL=50,
+			legR=60, legL=60, kneeR=110, kneeL=110}, false, 0, 0
+	elseif p < 0.7 then
+		return {lean=40, head=20, armR=25, armL=25, outR=15, outL=15,
+			legR=40, legL=20, kneeR=30, kneeL=60}, false, 0, 0
+	end
+	local t = {lean=40, head=35, armR=75, armL=-40, outR=10, outL=55, elbR=10, elbL=30,
+		legR=100, legL=30, kneeR=120, kneeL=105}
+	if r6 then t.legR, t.legL = 90, -10 end
+	return t, true, 0, 0
+end
+
+local function poseR15(name, p)
+	local rise = {lean=18, head=10, armR=30, armL=30, outR=20, outL=20, elbR=50, elbL=50,
+		legR=55, legL=45, kneeR=85, kneeL=75}
+	if name == "Slide" then
+		if p > 0.78 then return rise, true, 0 end
+		local shake = sin(os.clock() * 28) * 2
+		return {lean=-62+shake, drop=1.75, head=-45, twist=22, tilt=14, armR=-55, armL=100+shake*3,
+			outR=40, outL=35, elbR=15, elbL=40, legR=22, legL=40, kneeR=4, kneeL=95}, false, 0
+	elseif name == "Dash" then
+		if p < 0.18 then
+			return {lean=25, head=15, armR=40, armL=40, elbR=80, elbL=80,
+				legR=60, legL=40, kneeR=95, kneeL=80}, true, 0
+		end
+		return {lean=62, drop=0.45, head=50, twist=-20, tilt=-6, armR=-95, armL=-70, outR=20, outL=35,
+			elbR=5, elbL=20, legR=85, legL=-15, kneeR=105, kneeL=15}, false, 0
+	end
+	local turn = 360 * smooth((p - 0.1) / 0.75)
+	if name == "Roll" then
+		if p < 0.14 then
+			return {lean=45, drop=0.9, head=-20, armR=130, armL=130, elbR=30, elbL=30,
+				legR=70, legL=50, kneeR=90, kneeL=60}, false, turn
+		elseif p > 0.84 then
+			return rise, true, turn
+		end
+		return {drop=1.55, head=-35, armR=70, armL=70, outR=5, outL=5, elbR=110, elbL=110,
+			legR=105, legL=100, kneeR=130, kneeL=125}, false, turn
+	end
+	if p < 0.16 then
+		return {lean=-12, head=20, armR=170, armL=170, outR=20, outL=20,
+			legR=-5, legL=-10, kneeR=15, kneeL=25}, false, turn
+	elseif p > 0.76 then
+		return {lean=8, armR=50, armL=50, outR=70, outL=70, elbR=20, elbL=20,
+			legR=30, legL=15, kneeR=40, kneeL=30}, false, turn
+	end
+	return {head=-25, armR=80, armL=80, outR=15, outL=15, elbR=100, elbL=100,
+		legR=110, legL=95, kneeR=130, kneeL=115}, false, turn
+end
+
+local function poseR6(name, p)
+	local rise = {lean=20, head=10, armR=45, armL=45, outR=25, outL=25, legR=55, legL=-20}
+	if name == "Slide" then
+		if p > 0.78 then return rise, true, 0 end
+		local shake = sin(os.clock() * 28) * 2
+		return {lean=-70+shake, drop=2.1, head=-50, twist=15, tilt=12, armR=-45, armL=115+shake*3,
+			outR=35, outL=30, legR=10, legL=30}, false, 0
+	elseif name == "Dash" then
+		if p < 0.18 then
+			return {lean=20, head=10, armR=60, armL=60, outR=15, outL=15, legR=55, legL=-20}, true, 0
+		end
+		return {lean=55, head=45, twist=-18, tilt=-6, armR=-100, armL=-80, outR=25, outL=35,
+			legR=95, legL=10}, true, 0
+	end
+	local turn = 360 * smooth((p - 0.1) / 0.75)
+	if name == "Roll" then
+		if p < 0.14 then
+			return {lean=45, drop=0.9, head=-20, armR=150, armL=150, legR=70, legL=20}, false, turn
+		elseif p > 0.84 then
+			return rise, true, turn
+		end
+		return {drop=1.8, head=-35, armR=95, armL=95, legR=95, legL=85}, false, turn
+	end
+	if p < 0.16 then
+		return {lean=-10, head=20, armR=175, armL=175, outR=15, outL=15, legR=-8, legL=-14}, false, turn
+	elseif p > 0.76 then
+		return {lean=8, armR=40, armL=40, outR=85, outL=85, legR=35, legL=-15}, false, turn
+	end
+	return {head=-20, armR=100, armL=100, outR=55, outL=55, legR=90, legL=70}, false, turn
+end
+
+-- returns pose, keepFeetOnFloor, flipAngle, spinAngle
+function M.get(name, p, r6)
+	if name == "BackDash" or name == "Spin" or name == "SuperJump" or name == "Slam" then
+		return newMoves(name, p, r6)
+	end
+	local t, auto, turn
+	if r6 then
+		t, auto, turn = poseR6(name, p)
+	else
+		t, auto, turn = poseR15(name, p)
+	end
+	return t, auto, turn, 0
+end
+
+function M.dance(r6, now)
+	local s, b = sin(now * 7), math.abs(sin(now * 7))
+	local t = {lean=3, head=b*12, twist=s*28, tilt=s*10,
+		armR=90+s*80, armL=90-s*80, outR=30, outL=30, elbR=60, elbL=60,
+		legR=max(s,0)*30, legL=max(-s,0)*30, kneeR=max(s,0)*60, kneeL=max(-s,0)*60}
+	if r6 then t.legR, t.legL = s*18, -s*18 end
+	return t
+end
+
+return M
+-- END OF PART 3
